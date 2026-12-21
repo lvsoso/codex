@@ -322,6 +322,25 @@ fn finalized_markdown_cache_misses_when_width_or_render_style_changes() {
 }
 
 #[test]
+fn mermaid_scale_refreshes_finalized_markdown_at_the_same_width() {
+    use crate::markdown_render::preferences::set_mermaid_scale;
+    use codex_mermaid::FlowchartScale;
+
+    let source = "~~~mermaid\ngraph TD\nA-->B\n~~~";
+    let cell = AgentMarkdownCell::new(source.into(), Path::new("/tmp"));
+    let diagram = cell.display_lines(80);
+    assert!(diagram.iter().any(|line| line.to_string().contains('◄')));
+    set_mermaid_scale(FlowchartScale::Custom { nodes: 1, edges: 1 });
+    assert!(
+        cell.display_lines(80)
+            .iter()
+            .any(|line| line.to_string().contains("A-->B"))
+    );
+    set_mermaid_scale(FlowchartScale::Auto);
+    assert_eq!(cell.display_lines(80), diagram);
+}
+
+#[test]
 fn raw_markdown_bypasses_the_rich_render_cache() {
     let source = "finalized **markdown**";
     let cell = AgentMarkdownCell::new(source.to_string(), Path::new("/tmp"));

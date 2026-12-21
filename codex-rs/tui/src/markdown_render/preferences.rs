@@ -4,6 +4,42 @@
 //! Tests isolate preferences per thread so parallel renderer tests cannot affect one another.
 
 use codex_config::types::TuiRendering;
+use codex_mermaid::FlowchartScale;
+
+// Keep the slash command's process-local override independent of config reloads.
+#[cfg(not(test))]
+static MERMAID_SCALE: std::sync::RwLock<FlowchartScale> =
+    std::sync::RwLock::new(FlowchartScale::Auto);
+#[cfg(test)]
+thread_local! {
+    static MERMAID_SCALE: std::cell::Cell<FlowchartScale> = const { std::cell::Cell::new(FlowchartScale::Auto) };
+}
+
+/// Read the scale shared by streaming and completed messages.
+pub(crate) fn mermaid_scale() -> FlowchartScale {
+    #[cfg(not(test))]
+    {
+        *MERMAID_SCALE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    #[cfg(test)]
+    {
+        MERMAID_SCALE.get()
+    }
+}
+
+/// Change the current terminal's scale without writing user settings.
+pub(crate) fn set_mermaid_scale(scale: FlowchartScale) {
+    #[cfg(not(test))]
+    {
+        *MERMAID_SCALE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = scale;
+    }
+    #[cfg(test)]
+    MERMAID_SCALE.set(scale);
+}
 
 #[cfg(not(test))]
 static RENDERING: std::sync::LazyLock<std::sync::RwLock<TuiRendering>> =

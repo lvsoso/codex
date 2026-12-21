@@ -230,6 +230,68 @@ impl ChatWidget {
             .send(AppEvent::RawOutputModeChanged { enabled });
     }
 
+    /// Change only this process's flowchart renderer, leaving raw mode and config intact.
+    fn handle_mermaid_command(&mut self, args: &str) {
+        use crate::markdown_render::preferences;
+        use codex_mermaid::FlowchartScale;
+
+        let current = preferences::mermaid_scale();
+        let args = args.to_ascii_lowercase();
+        let words = args.split_whitespace().take(3).collect::<Vec<_>>();
+        let scale = match words.as_slice() {
+            [] => Some(current),
+            ["auto" | "reset"] => Some(FlowchartScale::Auto),
+            ["small"] => Some(FlowchartScale::Small),
+            ["medium"] => Some(FlowchartScale::Medium),
+            ["large"] => Some(FlowchartScale::Large),
+            [nodes, edges] => nodes
+                .parse()
+                .ok()
+                .zip(edges.parse().ok())
+                .map(|(nodes, edges)| FlowchartScale::Custom { nodes, edges }),
+            _ => None,
+        };
+        let Some(scale) = scale.filter(|scale| scale.is_valid()) else {
+            let (nodes, edges) = FlowchartScale::Large.limits();
+            self.add_error_message(format!(
+                "Usage: /mermaid [auto|small|medium|large|reset|<nodes> <edges>] (1–{nodes} nodes, 1–{edges} edges)"
+            ));
+            return;
+        };
+        if scale != current {
+            preferences::set_mermaid_scale(scale);
+            self.app_event_tx.send(AppEvent::MermaidScaleChanged);
+        }
+        let name = match scale {
+            FlowchartScale::Auto => "auto",
+            FlowchartScale::Small => "small",
+            FlowchartScale::Medium => "medium",
+            FlowchartScale::Large => "large",
+            FlowchartScale::Custom { .. } => "custom",
+        };
+        let (nodes, edges) = scale.limits();
+        let width = self.current_stream_width(/*reserved_cols*/ 2).map_or_else(
+            || "width unknown".to_owned(),
+            |width| format!("{width} columns available"),
+        );
+        let hint = if !preferences::current().mermaid {
+            Some("Mermaid rendering is disabled in settings.".to_owned())
+        } else if self.raw_output_mode() {
+            Some("Use /raw off to display diagrams.".to_owned())
+        } else if args.is_empty() {
+            Some(
+                "Choose auto, small, medium or large. For custom limits, use /mermaid 96 192."
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        self.add_info_message(
+            format!("Mermaid {name} · node limit {nodes} · edge limit {edges} · {width}."),
+            hint,
+        );
+    }
+
     fn slash_command_blocked_by_active_task(
         &self,
         cmd: SlashCommand,
@@ -606,6 +668,7 @@ impl ChatWidget {
                 let enabled = self.toggle_raw_output_mode_and_notify();
                 self.emit_raw_output_mode_changed(enabled);
             }
+            SlashCommand::Mermaid => self.handle_mermaid_command(""),
             SlashCommand::Tui => self.show_tui_mode_picker(),
             SlashCommand::Diff => {
                 self.app_event_tx.send(AppEvent::OpenDiff {
@@ -1037,6 +1100,7 @@ impl ChatWidget {
                 }
                 _ => self.add_error_message("Usage: /keymap [debug]".to_string()),
             },
+            SlashCommand::Mermaid => self.handle_mermaid_command(trimmed),
             SlashCommand::Raw => match trimmed.to_ascii_lowercase().as_str() {
                 "on" => {
                     self.set_raw_output_mode_and_notify(/*enabled*/ true);
@@ -1468,6 +1532,7 @@ impl ChatWidget {
             | SlashCommand::Rollout
             | SlashCommand::Copy
             | SlashCommand::Raw
+            | SlashCommand::Mermaid
             | SlashCommand::Vim
             | SlashCommand::Daybreak
             | SlashCommand::Diff

@@ -99,6 +99,7 @@ struct StreamCore {
     cwd: PathBuf,
     inline_visualization_context: Option<InlineVisualizationContext>,
     render_mode: HistoryRenderMode,
+    mermaid_scale: codex_mermaid::FlowchartScale,
     /// Cached rendered line count for prefix-before-table keyed by source start and width.
     stable_prefix_len_cache: Option<StablePrefixLenCache>,
     /// Incremental holdback scanner state for append-only source updates.
@@ -134,6 +135,7 @@ impl StreamCore {
             cwd: cwd.to_path_buf(),
             inline_visualization_context,
             render_mode,
+            mermaid_scale: crate::markdown_render::preferences::mermaid_scale(),
             stable_prefix_len_cache: None,
             holdback_scanner: TableHoldbackScanner::new(),
         }
@@ -349,10 +351,12 @@ impl StreamCore {
     }
 
     fn set_render_mode(&mut self, render_mode: HistoryRenderMode) {
-        if self.render_mode == render_mode {
+        let scale = crate::markdown_render::preferences::mermaid_scale();
+        if self.render_mode == render_mode && self.mermaid_scale == scale {
             return;
         }
 
+        self.mermaid_scale = scale;
         let had_pending_queue = self.state.queued_len() > 0;
         let had_live_tail = self.has_tail();
         let previous_render_mode = self.render_mode;
@@ -387,6 +391,7 @@ impl StreamCore {
         previous_render_mode: HistoryRenderMode,
     ) {
         let previous_tail_start = self.active_tail_source_start(previous_render_mode);
+        let previous_prefix = self.stable_prefix_len_cache.take();
         let source = self.state.collector.committed_source();
         self.render.recompute(
             source,
@@ -410,7 +415,17 @@ impl StreamCore {
                 )
                 .len()
             };
-            let previous_prefix_len = prefix_len(previous_width, previous_render_mode);
+            // The old scale may already have changed. Keep its measured height for emitted diagrams.
+            let previous_prefix_len = previous_prefix
+                .filter(|cache| {
+                    previous_render_mode == HistoryRenderMode::Rich
+                        && cache.source_start == start
+                        && cache.width == previous_width
+                })
+                .map_or_else(
+                    || prefix_len(previous_width, previous_render_mode),
+                    |cache| cache.stable_prefix_len,
+                );
             let prefix_len = prefix_len(self.width, self.render_mode);
             if self.emitted_stable_len >= previous_prefix_len {
                 self.emitted_stable_len =

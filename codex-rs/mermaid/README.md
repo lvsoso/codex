@@ -8,7 +8,7 @@ production dependency is needed.
 
 | Family                            | Supported syntax                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `flowchart`, `graph`              | TD/TB (default), BT, LR, RL; rectangle `[label]`, decision `{label}`, and stadium `([label])` nodes; solid `-->`/`---`/`<-->` and dashed `-.->`/`-.-`/`<-.->` edges; pipe labels and spaced directed infix labels (`-- text -->`, `-. text .->`); `&` fan-out/fan-in, chains, branches, merges, loops; flat named `subgraph title` or `subgraph ID[title]` blocks closed by `end`, including edges between nodes in different groups |
+| `flowchart`, `graph`              | TD/TB (default), BT, LR, RL; rectangle `[label]`, decision `{label}`, stadium `([label])`, and cylinder `[(label)]` nodes; solid `-->`/`---`/`<-->` and dashed `-.->`/`-.-`/`<-.->` edges; pipe labels and spaced directed infix labels (`-- text -->`, `-. text .->`); `&` fan-out/fan-in, chains, branches, merges, loops; flat named `subgraph title` or `subgraph ID[title]` blocks closed by `end`, including edges between nodes in different groups |
 | `sequenceDiagram`                 | Implicit participants, `participant`/`actor`, aliases, `->`, `->>`, `-->`, `-->>`, `-x`, `--x`, self-messages, `Note over A[,B]`, nested `loop`/`alt`/`opt`/`critical`/`break`, one labeled `else` per `alt`                                                                                                                                                                                                                         |
 | `stateDiagram-v2`, `stateDiagram` | Flat states, `state "label" as ID`, descriptions, directed transitions with optional labels, initial/final `[*]`, direction declarations                                                                                                                                                                                                                                                                                             |
 | `classDiagram`                    | `class ID`, multiline member bodies, `ID : member`, solid/dashed links, association, inheritance, composition, aggregation, dependency, realization, quoted endpoint cardinalities, relationship labels, direction declarations                                                                                                                                                                                                      |
@@ -30,9 +30,10 @@ Quotes protect flowchart label delimiters such as brackets, pipes, and
 semicolons. Flowchart node and edge labels support `<br>`, `<br/>`, and `<br />` as
 line breaks. Other HTML and entity escapes remain unsupported.
 
-Flowcharts accept single-node `style` statements such as `style A fill:#10a37f,color:#fff`.
-The renderer ignores `fill`, `stroke`, and `color` with 3-, 4-, 6-, or 8-digit hex
-values and uses the terminal theme. A style counts as a reference to its target node
+Flowcharts accept single-node styles such as `style A fill:#10a37f,stroke-width:2px`.
+The renderer validates `fill`, `stroke`, and `color` as 3-, 4-, 6-, or 8-digit hex
+values and `stroke-width` as a non-negative integer followed by `px`. The terminal
+theme controls the appearance. A style counts as a reference to its target node
 and must be the last statement on its line.
 
 These are explicit subsets, not complete Mermaid compatibility. Compound states,
@@ -45,8 +46,10 @@ on any error; the library never returns a partial diagram.
 ## Layout and notation
 
 Graph nodes appear in declaration/first-reference order, in the requested direction.
-Each edge gets its own lane and endpoint positions. Crossings use `╪` and never
-join routes. Decisions use `◇` inside a box; stadiums use rounded box corners. Horizontal layouts
+Each edge has distinct endpoints. Flowcharts with more than 16 nodes or 24 edges
+reuse lanes for disjoint paths. Crossings use `╪` and never join routes.
+Decisions use `◇` inside a box. Stadiums have rounded corners and cylinders add
+a horizontal rim above the label. Horizontal layouts
 reserve a text gutter for every endpoint, which can make connected graphs wide;
 the caller receives `TooWide` if the complete output does not fit.
 
@@ -63,10 +66,34 @@ strokes remain distinct. Lifelines crossed by a message use `┼`; this is not a
 Control fragments have nested frames and explicit branch labels. Notes span their
 named participants. States use separate `● initial` and `◎ final` nodes.
 
+## Terminal flowchart settings
+
+Use `/mermaid` to see the current scale, both limits and the available message
+width in terminal columns. Tab completes preset names. Changes redraw the
+conversation and apply to all chats in this process. Restarting restores auto.
+
+| Command | Maximum nodes | Maximum edges |
+| --- | ---: | ---: |
+| `/mermaid auto` or `/mermaid reset` | 128 | 256 |
+| `/mermaid small` | 16 | 24 |
+| `/mermaid medium` | 64 | 128 |
+| `/mermaid large` | 128 | 256 |
+| `/mermaid 96 192` (example) | 96 | 192 |
+
+Custom limits accept two integers from 1 to 128 and 1 to 256 respectively.
+Every scale checks the actual layout against the available width. Auto also
+retries small vertical diagrams with shared lanes when the usual layout is
+too wide. Resizing the terminal recalculates the layout. Diagrams that still
+do not fit retain their original source. Use `/raw off` to leave raw mode.
+
 ## Limits and evaluation
 
-All inputs are limited to 16 KiB. Graphs allow 16 nodes, 24 edges (after expanding
-`&` groups), and 16 members per node. Each `&` group allows at most 24 node references. Sequences allow 8 participants, 64 events (including fragment boundaries),
+All inputs are limited to 16 KiB. The standalone `render` and `render_spans`
+functions use medium limits. `render_spans_with_scale` accepts a `FlowchartScale`.
+Flowcharts count distinct nodes and edges after expanding `&` groups. Each group
+allows up to the larger of the two limits in node references. State, class, and
+ER diagrams allow 16 nodes, 24 edges, and 16 members per node.
+Sequences allow 8 participants, 64 events (including fragment boundaries),
 and 4 fragment levels. Labels are limited to 40 display cells per line; identifiers
 are limited to 40 ASCII bytes. Rendered canvases are capped at 65,536 cells,
 independent of the caller's maximum width. The library performs no I/O.

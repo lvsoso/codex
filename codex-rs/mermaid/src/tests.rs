@@ -1,4 +1,6 @@
+use super::FlowchartScale::Medium;
 use super::RenderError;
+use super::parse::parse;
 use super::render;
 use insta::assert_snapshot;
 use pretty_assertions::assert_eq;
@@ -6,8 +8,12 @@ use unicode_width::UnicodeWidthStr;
 
 #[test]
 fn stadium_declarations_and_references() {
-    let graph =
-        super::parse::parse("flowchart TD", &["A", "A([Ready?])", "A", "A([Ready?])"]).unwrap();
+    let graph = parse(
+        Medium,
+        "flowchart TD",
+        &["A", "A([Ready?])", "A", "A([Ready?])"],
+    )
+    .unwrap();
     assert_eq!(
         graph.nodes,
         vec![super::Node {
@@ -18,6 +24,18 @@ fn stadium_declarations_and_references() {
             members: Vec::new(),
         }]
     );
+}
+
+#[test]
+fn cylinders_keep_their_rim_in_every_direction() {
+    for direction in ["TD", "BT", "LR", "RL"] {
+        let source = format!("flowchart {direction}; Q[(数据湖)]");
+        assert_eq!(
+            render(&source, 10).unwrap(),
+            "╭────────╮\n├────────┤\n│ 数据湖 │\n╰────────╯"
+        );
+        assert_eq!(render(&source, 9), Err(RenderError::TooWide));
+    }
 }
 
 #[test]
@@ -74,14 +92,17 @@ fn equivalent_flowchart_forms_preserve_graph() {
     let plain = "flowchart TD\nA[Start] --> B[Done]";
     assert_eq!(
         render(
-            &format!("{plain}\nstyle A fill:#10a37f,color:#fff\nstyle B stroke: #fff ;"),
+            &format!(
+                "{plain}\nstyle A fill:#10a37f,color:#fff,stroke-width:2px\nstyle B stroke: #fff ;"
+            ),
             /*max_width*/ 80
         )
         .unwrap(),
         render(plain, /*max_width*/ 80).unwrap(),
     );
     assert_eq!(
-        super::parse::parse(
+        parse(
+            Medium,
             "flowchart",
             &[
                 "style B fill:#fff",
@@ -90,15 +111,20 @@ fn equivalent_flowchart_forms_preserve_graph() {
             ]
         )
         .unwrap(),
-        super::parse::parse("flowchart", &["B", "A --> B[Done]", "L_A_B_1"]).unwrap(),
+        parse(Medium, "flowchart", &["B", "A --> B[Done]", "L_A_B_1"]).unwrap(),
     );
     let quoted = r#"A["Review & confirm;"] -->|"Yes & continue"| B{"Ready?"}
 B --> C(["Checkout"])
 A[Review & confirm;]"#;
     let unquoted = quoted.replace('"', "");
     assert_eq!(
-        super::parse::parse("flowchart TD", &quoted.lines().collect::<Vec<_>>()).unwrap(),
-        super::parse::parse("flowchart TD", &unquoted.lines().collect::<Vec<_>>()).unwrap(),
+        parse(Medium, "flowchart TD", &quoted.lines().collect::<Vec<_>>()).unwrap(),
+        parse(
+            Medium,
+            "flowchart TD",
+            &unquoted.lines().collect::<Vec<_>>()
+        )
+        .unwrap(),
     );
     for (infix, pipe) in [
         ("-- Yes -->", "-->|Yes|"),
@@ -106,13 +132,19 @@ A[Review & confirm;]"#;
         ("-. retry .->", "-.->|retry|"),
     ] {
         assert_eq!(
-            super::parse::parse("flowchart", &[&format!("A {infix} B --> C")]).unwrap(),
-            super::parse::parse("graph TB", &[&format!("A {pipe} B --> C")]).unwrap(),
+            parse(Medium, "flowchart", &[&format!("A {infix} B --> C")]).unwrap(),
+            parse(Medium, "graph TB", &[&format!("A {pipe} B --> C")]).unwrap(),
         );
     }
     assert_eq!(
-        super::parse::parse("graph", &["A[Input & config] & B -- send --> C & D -.-> E"]).unwrap(),
-        super::parse::parse(
+        parse(
+            Medium,
+            "graph",
+            &["A[Input & config] & B -- send --> C & D -.-> E"]
+        )
+        .unwrap(),
+        parse(
+            Medium,
             "flowchart TD",
             &[
                 "A[Input & config]",
@@ -131,16 +163,16 @@ A[Review & confirm;]"#;
         .unwrap(),
     );
     assert_eq!(
-        super::parse::parse("flowchart", &["A--- oB", "A-.- xB"])
+        parse(Medium, "flowchart", &["A--- oB", "A-.- xB"])
             .unwrap()
             .nodes,
-        super::parse::parse("flowchart", &["A", "oB", "xB"])
+        parse(Medium, "flowchart", &["A", "oB", "xB"])
             .unwrap()
             .nodes,
     );
     assert_eq!(
-        super::parse::parse("flowchart", &["A --> B & B"]).unwrap(),
-        super::parse::parse("flowchart TD", &["A --> B", "A --> B"]).unwrap(),
+        parse(Medium, "flowchart", &["A --> B & B"]).unwrap(),
+        parse(Medium, "flowchart TD", &["A --> B", "A --> B"]).unwrap(),
     );
     assert_eq!(
         render(&format!("graph TD; {quoted}"), /*max_width*/ 180).unwrap(),
@@ -149,7 +181,7 @@ A[Review & confirm;]"#;
     let source = r#"graph TD;A["chimpansen hoppar ()[]"] -->|"x | y; z"| B{"x < 3?"};"#;
     let statements = super::syntax::statements(source).unwrap();
     assert_eq!(
-        super::parse::parse(statements[0], &statements[1..]).unwrap(),
+        parse(Medium, statements[0], &statements[1..]).unwrap(),
         super::Graph {
             nodes: vec![
                 super::Node {
@@ -179,7 +211,7 @@ A[Review & confirm;]"#;
         (r#"A["(Database)"]"#, "(Database)"),
         (r#"A["/Input/"]"#, "/Input/"),
     ] {
-        let graph = super::parse::parse("flowchart TD", &[quoted]).unwrap();
+        let graph = parse(Medium, "flowchart TD", &[quoted]).unwrap();
         assert_eq!(
             graph.nodes,
             vec![super::Node {
@@ -308,7 +340,8 @@ fn flat_subgraphs_and_cross_group_edges() {
         .unwrap()
         .contains("G --> H")
     );
-    let graph = super::parse::parse(
+    let graph = parse(
+        Medium,
         "graph",
         &[
             "subgraph Old",
@@ -359,7 +392,8 @@ fn invalid_or_unsupported_subgraphs_keep_source() {
 #[test]
 fn rejects_partial_or_unsupported_input() {
     for source in [
-        "flowchart TD; P --> Q; A[(Database)]",
+        "flowchart TD; P --> Q; A[(Database]",
+        "flowchart TD; A[(Database)]; A[Database]",
         "flowchart TD; P --> Q; A[/Input/]",
         r"flowchart TD; P --> Q; A[\Output\]",
         r"flowchart TD; P --> Q; A[/Trapezoid\]",
@@ -371,6 +405,9 @@ fn rejects_partial_or_unsupported_input() {
         r#"flowchart TD; P --> Q; A(["`Stadium`"])"#,
         r#"flowchart TD; P --> Q; A -->|"`Caption`"| B"#,
         "flowchart TD; A --> B; style A fill:#fff,font-size:12px",
+        "flowchart TD; A --> B; style A stroke-width:px",
+        "flowchart TD; A --> B; style A stroke-width:-1px",
+        "flowchart TD; A --> B; style A stroke-width:2px; C",
         "flowchart TD; A --> B; style A fill:#xyz",
         "flowchart TD; A; style A fill:#fff; B",
         "flowchart TD; A; style A fill: #123;",
@@ -434,15 +471,114 @@ fn rejects_partial_or_unsupported_input() {
 }
 
 #[test]
+fn full_flowchart_reuses_lanes_between_disjoint_pairs() {
+    // Four parallel edges per pair need separate lanes, but the next pair can reuse them.
+    let pairs = (0..32)
+        .map(|i| format!("A{i} & A{i} --> B{i} & B{i};"))
+        .collect::<String>();
+    for direction in ["TD", "BT"] {
+        let source = format!("flowchart {direction}; {pairs}");
+        let output = render(&source, /*max_width*/ 20).unwrap();
+        assert_eq!(output.matches('◄').count(), 128);
+        for i in 0..32 {
+            assert!(output.contains(&format!(" A{i} ")));
+            assert!(output.contains(&format!(" B{i} ")));
+        }
+    }
+}
+
+#[test]
+fn auto_uses_the_available_width_before_falling_back_to_source() {
+    use super::FlowchartScale::Auto;
+    use super::render_spans_with_scale;
+
+    let source = "graph TD; A-->B-->C-->D-->E-->F-->G-->H";
+    let show = |width| render_spans_with_scale(source, width, Auto);
+    assert_eq!(show(80), super::render_spans(source, 80));
+    assert_eq!(super::render_spans(source, 12), Err(RenderError::TooWide));
+    let compact = show(12).unwrap();
+    assert_eq!(
+        compact
+            .iter()
+            .flatten()
+            .map(|span| span.text.matches('◄').count())
+            .sum::<usize>(),
+        7
+    );
+    assert_eq!(show(11), Err(RenderError::TooWide));
+}
+
+#[test]
+fn flowchart_scale_bounds_expanded_edges_and_distinct_nodes() {
+    use super::FlowchartScale;
+    use super::render_spans_with_scale;
+
+    for (scale, nodes, edges) in [
+        (FlowchartScale::Small, 16, 24),
+        (FlowchartScale::Medium, 64, 128),
+        (FlowchartScale::Large, 128, 256),
+        (FlowchartScale::Auto, 128, 256),
+        (
+            FlowchartScale::Custom {
+                nodes: 96,
+                edges: 192,
+            },
+            96,
+            192,
+        ),
+    ] {
+        let mut source = String::from("flowchart TD;");
+        // Spread the edges over disjoint pairs so the graph fits the canvas at every scale.
+        for i in 0..nodes / 2 {
+            source.push_str(&format!("A{i} & A{i} --> B{i};"));
+        }
+        for i in 0..edges - nodes {
+            source.push_str(&format!("A{i} --> B{i};", i = i % (nodes / 2)));
+        }
+        let show = |text: &str| render_spans_with_scale(text, 80, scale);
+        assert!(show(&source).is_ok(), "{scale:?}");
+        assert!(show(&format!("{source}style A0 fill:#fff")).is_ok());
+        for extra in ["C", "style C fill:#fff", "A0 --> B0", "A0 & A0 --> B0"] {
+            assert_eq!(show(&format!("{source}{extra}")), Err(RenderError::Limit));
+        }
+    }
+}
+
+#[test]
+fn custom_limits_are_independent_and_only_apply_to_flowcharts() {
+    use super::FlowchartScale::Custom;
+    use super::render_spans_with_scale;
+
+    for (nodes, edges) in [(0, 1), (1, 0), (129, 1), (1, 257), (usize::MAX, usize::MAX)] {
+        assert_eq!(
+            render_spans_with_scale("graph; A", 80, Custom { nodes, edges }),
+            Err(RenderError::Limit)
+        );
+    }
+    let scale = Custom { nodes: 3, edges: 1 };
+    assert!(render_spans_with_scale("graph; A-->B; C", 80, scale).is_ok());
+    assert!(render_spans_with_scale("graph; A & B & C; A-->B", 80, scale).is_ok());
+    assert_eq!(
+        render_spans_with_scale("graph; A & B --> C", 80, scale),
+        Err(RenderError::Limit)
+    );
+    assert_eq!(
+        render_spans_with_scale("graph; A-->B-->C", 80, scale),
+        Err(RenderError::Limit)
+    );
+    assert!(render_spans_with_scale("stateDiagram-v2; A-->B; B-->C; C-->D", 80, scale).is_ok());
+}
+
+#[test]
 fn source_graph_and_width_limits() {
-    let grouped = "A & B & C & D --> E & F & G & H & I & J";
+    let grouped = format!("{} --> {}", ["A"; 8].join(" & "), ["B"; 16].join(" & "));
     assert!(render(&format!("graph; {grouped}"), /*max_width*/ 200).is_ok());
     for source in [
         " ".repeat(16 * 1024 + 1),
         format!("graph TD; A[{}]", "x".repeat(41)),
         format!("graph; A -- {} --> B", "x".repeat(41)),
         format!("graph; A --> E; {grouped}"),
-        format!("graph; {} --> B", ["A"; 25].join(" & ")),
+        format!("graph; {} --> B", ["A"; 129].join(" & ")),
         format!("graph TD; A[\"{}\"]", "[]".repeat(21)),
         format!("graph TD; A([{}])", "x".repeat(41)),
         format!("graph TD; A[\"ok<br />{}\"]", "界".repeat(21)),
@@ -450,9 +586,13 @@ fn source_graph_and_width_limits() {
         format!("graph TD; A -->|\"one<br>{}<br>two\"| B", " ".repeat(41)),
         format!(
             "graph TD; {}",
+            (0..65).map(|n| format!("N{n};")).collect::<String>()
+        ),
+        format!("graph TD; {}", "A-->B;".repeat(129)),
+        format!(
+            "stateDiagram-v2; {}",
             (0..17).map(|n| format!("N{n};")).collect::<String>()
         ),
-        format!("graph TD; {}", "A-->B;".repeat(25)),
     ] {
         assert_eq!(render(&source, /*max_width*/ 200), Err(RenderError::Limit));
     }

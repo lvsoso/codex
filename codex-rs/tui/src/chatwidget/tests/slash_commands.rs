@@ -4501,6 +4501,81 @@ async fn user_turn_sends_standard_override_after_fast_is_turned_off() {
 }
 
 #[tokio::test]
+async fn mermaid_slash_command_reports_width_and_changes_only_local_limits() {
+    use crate::markdown_render::preferences::mermaid_scale;
+    use codex_mermaid::FlowchartScale;
+
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_terminal_resize(100);
+    chat.dispatch_command(SlashCommand::Mermaid);
+    let status = drain_insert_history(&mut rx)
+        .iter()
+        .map(|lines| lines_to_single_string(lines))
+        .collect::<String>();
+    assert!(
+        status.contains("auto")
+            && status.contains("node limit 128")
+            && status.contains("edge limit 256"),
+        "{status}"
+    );
+    assert!(status.contains("98 columns"), "{status}");
+
+    for (args, expected) in [
+        ("small", FlowchartScale::Small),
+        ("MEDIUM", FlowchartScale::Medium),
+        ("large", FlowchartScale::Large),
+        ("auto", FlowchartScale::Auto),
+        (
+            "96 192",
+            FlowchartScale::Custom {
+                nodes: 96,
+                edges: 192,
+            },
+        ),
+        ("reset", FlowchartScale::Auto),
+    ] {
+        chat.dispatch_command_with_args(SlashCommand::Mermaid, args.into(), Vec::new());
+        assert_eq!(mermaid_scale(), expected);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|event| matches!(event, AppEvent::MermaidScaleChanged))
+        );
+    }
+    assert!(!chat.raw_output_mode());
+    assert_no_submit_op(&mut op_rx);
+}
+
+#[tokio::test]
+async fn mermaid_rejects_invalid_limits_and_respects_raw_mode() {
+    use crate::markdown_render::preferences::mermaid_scale;
+    use codex_mermaid::FlowchartScale;
+
+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.set_raw_output_mode(/*enabled*/ true);
+    chat.dispatch_command_with_args(SlashCommand::Mermaid, "small".into(), Vec::new());
+    assert!(
+        drain_insert_history(&mut rx)
+            .iter()
+            .any(|lines| lines_to_single_string(lines).contains("/raw off"))
+    );
+    for args in [
+        "invalid", "96", "0 10", "2 0", "129 1", "2 257", "-1 3", "1 2 3", "auto 2",
+    ] {
+        chat.dispatch_command_with_args(SlashCommand::Mermaid, args.into(), Vec::new());
+        assert!(
+            drain_insert_history(&mut rx)
+                .iter()
+                .any(|lines| lines_to_single_string(lines).contains("Usage: /mermaid")),
+            "{args}"
+        );
+        assert_eq!(mermaid_scale(), FlowchartScale::Small);
+    }
+    chat.dispatch_command_with_args(SlashCommand::Mermaid, "reset".into(), Vec::new());
+    assert!(chat.raw_output_mode());
+    assert_no_submit_op(&mut op_rx);
+}
+
+#[tokio::test]
 async fn raw_slash_command_toggles_and_accepts_on_off_args() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 

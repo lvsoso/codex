@@ -20,7 +20,7 @@ unsupported shape after supported edges
 This Mermaid diagram uses features the terminal renderer doesn't support.
 flowchart TD
 P --> Q
-A[(Database)]
+A[[Subroutine]]
 
 ---
 

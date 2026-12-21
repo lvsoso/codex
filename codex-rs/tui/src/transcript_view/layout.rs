@@ -158,6 +158,7 @@ pub(super) struct LayoutCache {
 struct RenderState {
     theme: u64,
     document_links: bool,
+    mermaid_scale: codex_mermaid::FlowchartScale,
     foreground: Option<(u8, u8, u8)>,
     background: Option<(u8, u8, u8)>,
     color_level: crate::terminal_palette::StdoutColorLevel,
@@ -470,6 +471,7 @@ impl LayoutCache {
         let state = RenderState {
             theme: crate::render::highlight::syntax_theme_revision(),
             document_links: crate::markdown_render::preferences::document_links_enabled(),
+            mermaid_scale: crate::markdown_render::preferences::mermaid_scale(),
             foreground: crate::terminal_palette::default_fg(),
             background: crate::terminal_palette::default_bg(),
             color_level: crate::terminal_palette::stdout_color_level(),

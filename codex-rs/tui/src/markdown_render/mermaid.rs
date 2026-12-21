@@ -38,7 +38,8 @@ pub(super) fn has_closing_fence(input: &str, range: Range<usize>, content_end: u
 
 pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Vec<Line<'static>> {
     let width = width.unwrap_or(120);
-    let diagram = match codex_mermaid::render_spans(source, width) {
+    let scale = super::preferences::mermaid_scale();
+    let diagram = match codex_mermaid::render_spans_with_scale(source, width, scale) {
         Ok(diagram) => diagram,
         Err(error) => {
             let notice = match error {

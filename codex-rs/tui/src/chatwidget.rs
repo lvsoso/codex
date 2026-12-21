@@ -1864,6 +1864,12 @@ impl ChatWidget {
     pub(crate) fn set_raw_output_mode(&mut self, enabled: bool) {
         self.raw_output_mode = enabled;
         self.local_settings.tui.raw_output_mode = enabled;
+        self.refresh_stream_rendering();
+        self.refresh_status_surfaces();
+    }
+
+    /// Repaint active messages and plans when display preferences change at the same width.
+    pub(crate) fn refresh_stream_rendering(&mut self) {
         let render_mode = self.history_render_mode();
         if let Some(controller) = self.stream_controller.as_mut() {
             controller.set_render_mode(render_mode);
@@ -1871,7 +1877,7 @@ impl ChatWidget {
         if let Some(controller) = self.plan_stream_controller.as_mut() {
             controller.set_render_mode(render_mode);
         }
-        self.refresh_status_surfaces();
+        self.sync_active_stream_tail();
     }
 
     pub(crate) fn raw_output_mode_notice(enabled: bool) -> &'static str {

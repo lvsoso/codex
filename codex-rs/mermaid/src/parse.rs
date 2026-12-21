@@ -3,8 +3,8 @@
 
 use super::Direction;
 use super::Edge;
+use super::FlowchartScale;
 use super::Graph;
-use super::MAX_EDGES;
 use super::MAX_LABEL;
 use super::RenderError;
 use super::Shape;
@@ -13,7 +13,15 @@ use super::syntax::delimited_label;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
+pub(super) fn parse(
+    scale: FlowchartScale,
+    header: &str,
+    body: &[&str],
+) -> Result<Graph, RenderError> {
+    if !scale.is_valid() {
+        return Err(RenderError::Limit);
+    }
+    let (max_nodes, max_edges) = scale.limits();
     let tokens = header.split_whitespace().collect::<Vec<_>>();
     let direction = match tokens.as_slice() {
         ["flowchart" | "graph"] => Direction::Down,
@@ -33,7 +41,7 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
             if block.is_some() {
                 return Err(RenderError::Unsupported);
             }
-            if graph.subgraphs.len() == super::MAX_NODES {
+            if graph.subgraphs.len() == max_nodes {
                 return Err(RenderError::Limit);
             }
             let text = text.trim();
@@ -112,28 +120,32 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
                     }
                 }
             }
-            graph.node(id)?;
+            graph.node_with_limit(id, max_nodes)?;
             if !style.starts_with([' ', '\t']) {
                 return Err(RenderError::Unsupported);
             }
-            // The terminal theme owns colors. Consume only fully recognized declarations.
+            // The terminal theme controls colors and line weight.
             for property in style.split(',') {
                 let (name, value) = property.split_once(':').ok_or(RenderError::Unsupported)?;
-                let hex = value
-                    .trim()
-                    .strip_prefix('#')
-                    .ok_or(RenderError::Unsupported)?;
-                if !matches!(name.trim(), "fill" | "stroke" | "color")
-                    || !matches!(hex.len(), 3 | 4 | 6 | 8)
-                    || !hex.bytes().all(|b| b.is_ascii_hexdigit())
-                {
+                let value = value.trim();
+                let valid = match name.trim() {
+                    "fill" | "stroke" | "color" => value.strip_prefix('#').is_some_and(|hex| {
+                        matches!(hex.len(), 3 | 4 | 6 | 8)
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    }),
+                    "stroke-width" => value
+                        .strip_suffix("px")
+                        .is_some_and(|px| !px.is_empty() && px.bytes().all(|b| b.is_ascii_digit())),
+                    _ => false,
+                };
+                if !valid {
                     return Err(RenderError::Unsupported);
                 }
             }
             continue;
         }
         let mut rest = statement;
-        let mut from = nodes(&mut rest, &mut graph, block)?;
+        let mut from = nodes(&mut rest, &mut graph, block, scale)?;
         while !rest.trim_start().is_empty() {
             rest = rest.trim_start();
             let mut label = String::new();
@@ -181,9 +193,9 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
                 label = multiline_label(text.trim())?;
                 ('─', '◄', dashed)
             };
-            let to = nodes(&mut rest, &mut graph, block)?;
+            let to = nodes(&mut rest, &mut graph, block, scale)?;
             // Check the Cartesian expansion before allocating edges, including repeated IDs.
-            if from.len() * to.len() > MAX_EDGES - graph.edges.len() {
+            if from.len() * to.len() > max_edges - graph.edges.len() {
                 return Err(RenderError::Limit);
             }
             for &from in &from {
@@ -217,14 +229,17 @@ fn nodes(
     rest: &mut &str,
     graph: &mut Graph,
     block: Option<usize>,
+    scale: FlowchartScale,
 ) -> Result<Vec<usize>, RenderError> {
-    let mut nodes = vec![node(rest, graph, block)?];
+    let (max_nodes, max_edges) = scale.limits();
+    let mut nodes = vec![node(rest, graph, block, max_nodes)?];
     while let Some(after) = rest.trim_start().strip_prefix('&') {
-        if nodes.len() == MAX_EDGES {
+        // A standalone group can declare nodes without creating any edges.
+        if nodes.len() == max_nodes.max(max_edges) {
             return Err(RenderError::Limit);
         }
         *rest = after;
-        nodes.push(node(rest, graph, block)?);
+        nodes.push(node(rest, graph, block, max_nodes)?);
     }
     Ok(nodes)
 }
@@ -241,22 +256,28 @@ fn node_id<'a>(rest: &mut &'a str) -> Result<&'a str, RenderError> {
     Ok(id)
 }
 
-fn node(rest: &mut &str, graph: &mut Graph, block: Option<usize>) -> Result<usize, RenderError> {
+fn node(
+    rest: &mut &str,
+    graph: &mut Graph,
+    block: Option<usize>,
+    max_nodes: usize,
+) -> Result<usize, RenderError> {
     let id = node_id(rest)?;
     // Longer shape delimiters must not become punctuation inside a simpler node.
-    if ["[(", "[[", "[/", "[\\", "{{"]
+    if ["[[", "[/", "[\\", "{{"]
         .iter()
         .any(|open| rest.starts_with(open))
     {
         return Err(RenderError::Unsupported);
     }
     let declaration = match rest.chars().next() {
+        Some('[') if rest.starts_with("[(") => Some(("[(", ")]", Shape::Cylinder)),
         Some('[') => Some(("[", "]", Shape::Rectangle)),
         Some('{') => Some(("{", "}", Shape::Decision)),
         Some('(') if rest.starts_with("([") => Some(("([", "])", Shape::Stadium)),
         _ => None,
     };
-    let index = graph.node(id)?;
+    let index = graph.node_with_limit(id, max_nodes)?;
     if let Some(block) = block
         && !graph
             .subgraphs

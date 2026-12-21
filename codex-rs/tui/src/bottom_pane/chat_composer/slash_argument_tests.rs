@@ -46,6 +46,23 @@ fn slash_argument_completion_and_dismissal() {
 }
 
 #[test]
+fn mermaid_completes_presets_and_preserves_numeric_limits() {
+    let (mut composer, _rx) = super::super::tests::new_test_composer();
+    composer.set_task_running(/*running*/ true);
+    for (draft, args) in [("/mermaid me", "medium"), ("/mermaid 96 192", "96 192")] {
+        set_named_draft(&mut composer, draft, draft.len());
+        if composer.popup_active() {
+            composer.handle_key_event(KeyCode::Tab.into());
+        }
+        assert_eq!(composer.current_text(), format!("/mermaid {args}"));
+        assert_eq!(
+            composer.handle_key_event(KeyCode::Enter.into()).0,
+            InputResult::CommandWithArgs(SlashCommand::Mermaid, args.to_owned(), Vec::new())
+        );
+    }
+}
+
+#[test]
 fn removing_the_recalled_slash_enables_the_exposed_command() {
     let (mut composer, _rx) = super::super::tests::new_test_composer();
     let text = "//raw off";

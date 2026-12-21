@@ -892,6 +892,9 @@ pub(crate) enum AppEvent {
         enabled: bool,
     },
 
+    /// Redraw live and completed flowcharts at the new process-local scale.
+    MermaidScaleChanged,
+
     /// Start a fresh session with a reference to the approved plan file.
     ImplementPlanInFreshSession {
         plan: String,

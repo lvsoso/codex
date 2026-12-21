@@ -117,6 +117,7 @@
 //! When completion preserves draft text after a shutdown name, popup Enter keeps it editable.
 //! Slash argument completion revalidates the live token before Tab replaces it; restricted
 //! command dispatch dismisses completion immediately when it clears the draft.
+//! The local /mermaid command accepts preset completions and literal numeric limits.
 //!
 //! # History Navigation (↑/↓)
 //!
@@ -558,7 +559,11 @@ pub enum InputResult {
 fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
     if matches!(
         command,
-        SlashCommand::Export | SlashCommand::Title | SlashCommand::Statusline | SlashCommand::Rc
+        SlashCommand::Export
+            | SlashCommand::Mermaid
+            | SlashCommand::Title
+            | SlashCommand::Statusline
+            | SlashCommand::Rc
     ) {
         return true;
     }

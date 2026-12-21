@@ -71,6 +71,7 @@ pub enum SlashCommand {
     #[strum(to_string = "pets", serialize = "pet")]
     Pets,
     Mcp,
+    Mermaid,
     Apps,
     Plugins,
     Logout,
@@ -115,6 +116,7 @@ impl SlashCommand {
             SlashCommand::Copy => "copy the last response or part of it",
             SlashCommand::Export => "export the conversation as markdown",
             SlashCommand::Raw => "toggle raw scrollback mode for copy-friendly terminal selection",
+            SlashCommand::Mermaid => "show or set flowchart limits (nodes and edges)",
             SlashCommand::Tui => "choose the TUI mode for the next launch",
             SlashCommand::Diff => "show git diff (including untracked files)",
             SlashCommand::Mention => "mention a file",
@@ -199,6 +201,7 @@ impl SlashCommand {
                 | SlashCommand::Mcp
                 | SlashCommand::Export
                 | SlashCommand::Raw
+                | SlashCommand::Mermaid
                 | SlashCommand::Cd
                 | SlashCommand::Pwd
                 | SlashCommand::Usage
@@ -220,6 +223,7 @@ impl SlashCommand {
                 | SlashCommand::Agents
                 | SlashCommand::Export
                 | SlashCommand::Raw
+                | SlashCommand::Mermaid
                 | SlashCommand::Diff
                 | SlashCommand::Mention
                 | SlashCommand::Status
@@ -267,6 +271,7 @@ impl SlashCommand {
                 | SlashCommand::Rollout
                 | SlashCommand::Copy
                 | SlashCommand::Raw
+                | SlashCommand::Mermaid
         )
     }
 
@@ -303,6 +308,7 @@ impl SlashCommand {
             | SlashCommand::Memories
             | SlashCommand::Copy
             | SlashCommand::Raw
+            | SlashCommand::Mermaid
             | SlashCommand::Tui
             | SlashCommand::Rename
             | SlashCommand::Mention

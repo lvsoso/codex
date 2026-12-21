@@ -1,9 +1,9 @@
 //! Bounded, terminal-native Mermaid diagram prototype.
 //!
 //! Supports flowcharts, sequences, states, classes, and entity relationships.
-//! Graph edges own separate lanes and endpoint positions. Crossings never join routes. Unsupported
-//! syntax and outputs exceeding the caller's width return errors, leaving source fallback to
-//! the caller. This crate performs no I/O and does not depend on a Mermaid implementation.
+//! Graph edges have distinct endpoints and never share segments. Crossings never join routes.
+//! Unsupported syntax and outputs exceeding the caller's width return errors, leaving source
+//! fallback to the caller. This crate performs no I/O and does not depend on a Mermaid implementation.
 
 mod draw;
 mod output;
@@ -22,6 +22,40 @@ const MAX_NODES: usize = 16;
 const MAX_EDGES: usize = 24;
 const MAX_LABEL: usize = 40;
 const MAX_CELLS: usize = 64 * 1024;
+
+/// Flowchart limits. Every scale still respects the input, width and canvas bounds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FlowchartScale {
+    /// Allow the largest graphs and try tighter routing if the usual layout is too wide.
+    #[default]
+    Auto,
+    Small,
+    Medium,
+    Large,
+    Custom {
+        nodes: usize,
+        edges: usize,
+    },
+}
+
+impl FlowchartScale {
+    /// Maximum distinct nodes and expanded edges, respectively.
+    pub fn limits(self) -> (usize, usize) {
+        match self {
+            Self::Small => (MAX_NODES, MAX_EDGES),
+            Self::Medium => (64, 128),
+            Self::Large | Self::Auto => (128, 256),
+            Self::Custom { nodes, edges } => (nodes, edges),
+        }
+    }
+
+    /// Custom limits may narrow either bound, but cannot disable it.
+    pub fn is_valid(self) -> bool {
+        let (nodes, edges) = self.limits();
+        let (max_nodes, max_edges) = Self::Large.limits();
+        (1..=max_nodes).contains(&nodes) && (1..=max_edges).contains(&edges)
+    }
+}
 
 /// A diagram cannot be faithfully represented by this bounded prototype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +95,15 @@ pub fn render(source: &str, max_width: usize) -> Result<String, RenderError> {
 
 /// Render the same bounded diagram as lines of semantic spans for caller-provided styling.
 pub fn render_spans(source: &str, max_width: usize) -> Result<Vec<Vec<Span>>, RenderError> {
+    render_spans_with_scale(source, max_width, FlowchartScale::Medium)
+}
+
+/// Apply a caller-selected scale to flowcharts only. Other diagram families keep their limits.
+pub fn render_spans_with_scale(
+    source: &str,
+    max_width: usize,
+    scale: FlowchartScale,
+) -> Result<Vec<Vec<Span>>, RenderError> {
     if source.len() > MAX_SOURCE {
         return Err(RenderError::Limit);
     }
@@ -69,9 +112,27 @@ pub fn render_spans(source: &str, max_width: usize) -> Result<Vec<Vec<Span>>, Re
     match *header {
         "sequenceDiagram" => sequence::render(body, max_width),
         "stateDiagram-v2" | "stateDiagram" | "classDiagram" | "erDiagram" => {
-            draw::render(&relations::parse(header, body)?, max_width)
+            draw::render(
+                &relations::parse(header, body)?,
+                max_width,
+                /*compact*/ false,
+            )
         }
-        _ => draw::render(&parse::parse(header, body)?, max_width),
+        _ => {
+            let graph = parse::parse(scale, header, body)?;
+            let compact = graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES;
+            match draw::render(&graph, max_width, compact) {
+                // Horizontal routes share rows, so compacting them cannot save columns.
+                Err(RenderError::TooWide)
+                    if scale == FlowchartScale::Auto
+                        && !compact
+                        && matches!(graph.direction, Direction::Down | Direction::Up) =>
+                {
+                    draw::render(&graph, max_width, /*compact*/ true)
+                }
+                result => result,
+            }
+        }
     }
 }
 
@@ -105,6 +166,8 @@ enum Shape {
     Decision,
     /// A stadium node (`A([Start])`), rendered as a box with rounded corners.
     Stadium,
+    /// A database cylinder (`A[(Data)]`) with a rim above the label.
+    Cylinder,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,10 +221,15 @@ struct Graph {
 
 impl Graph {
     fn node(&mut self, id: &str) -> Result<usize, RenderError> {
+        self.node_with_limit(id, MAX_NODES)
+    }
+
+    /// Resolve references even when all available node slots are in use.
+    fn node_with_limit(&mut self, id: &str, limit: usize) -> Result<usize, RenderError> {
         if let Some(index) = self.nodes.iter().position(|node| node.id == id) {
             return Ok(index);
         }
-        if self.nodes.len() == MAX_NODES {
+        if self.nodes.len() >= limit {
             return Err(RenderError::Limit);
         }
         self.nodes.push(Node {

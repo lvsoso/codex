@@ -1,4 +1,4 @@
-//! Orthogonal routes with unique lanes and endpoint positions, in all four directions.
+//! Orthogonal routes with distinct endpoint positions in all four directions.
 //!
 //! Routes never share segments. Crossings are explicitly marked; labels occupy reserved gutters.
 //! Flat flowchart groups reserve frames around their nodes and internal routes.
@@ -14,7 +14,11 @@ use super::output::finish;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, RenderError> {
+pub(super) fn render(
+    graph: &Graph,
+    max_width: usize,
+    compact: bool,
+) -> Result<Vec<Vec<Span>>, RenderError> {
     let horizontal = matches!(graph.direction, Direction::Right | Direction::Left);
     let labels = graph
         .nodes
@@ -27,6 +31,10 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
                 .collect::<Vec<_>>();
             if node.shape == Shape::Decision {
                 lines[0].insert_str(0, "◇ ");
+            }
+            if node.shape == Shape::Cylinder {
+                // Reserve a row for the rim so label and edge ports stay below it.
+                lines.insert(0, String::new());
             }
             if !node.members.is_empty() {
                 lines.push("─".repeat(node.label.width()));
@@ -143,6 +151,20 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
             position += 1;
         }
     }
+    let offset = |node: usize, port: usize| {
+        starts[node]
+            + if horizontal {
+                1 + port * stride
+            } else {
+                labels[node].len() + 1 + port
+            }
+    };
+    let endpoints = graph
+        .edges
+        .iter()
+        .zip(ports)
+        .map(|(edge, (from, to))| (offset(edge.from, from), offset(edge.to, to)))
+        .collect::<Vec<_>>();
     let first_lane = inset
         + box_cross
         + if horizontal {
@@ -150,15 +172,38 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
         } else {
             label_width + 5
         };
-    let internal = graph
-        .edges
-        .iter()
-        .map(|edge| membership[edge.from].is_some() && membership[edge.from] == membership[edge.to])
-        .collect::<Vec<_>>();
-    let internal_count = internal.iter().filter(|&&value| value).count();
+    // Internal routes stay inside the frame. Cross-group routes always run outside it.
+    let (internal, external): (Vec<_>, Vec<_>) = (0..graph.edges.len()).partition(|&i| {
+        let edge = &graph.edges[i];
+        membership[edge.from].is_some() && membership[edge.from] == membership[edge.to]
+    });
+    let mut lanes = vec![0; endpoints.len()];
+    let mut place_lanes = |mut routes: Vec<usize>, first: usize| {
+        if !compact {
+            for (slot, &i) in routes.iter().enumerate() {
+                lanes[i] = first + slot * 2;
+            }
+            return first + routes.len() * 2;
+        }
+        // In start order, only the last endpoint in a lane can conflict.
+        routes.sort_unstable_by_key(|&i| endpoints[i].0.min(endpoints[i].1));
+        let mut ends = Vec::new();
+        for i in routes {
+            let (a, b) = endpoints[i];
+            if let Some(slot) = ends.iter().position(|&end| end + 1 < a.min(b)) {
+                ends[slot] = a.max(b);
+                lanes[i] = first + slot;
+            } else {
+                lanes[i] = first + ends.len();
+                ends.push(a.max(b));
+            }
+        }
+        first + ends.len()
+    };
+    let after_internal = place_lanes(internal, first_lane);
     let mut frame_cross = inset + box_cross + 2;
     if !graph.edges.is_empty() {
-        frame_cross = frame_cross.max(first_lane + internal_count * 2 + 1);
+        frame_cross = frame_cross.max(after_internal + 1);
     }
     if !horizontal {
         frame_cross = frame_cross.max(
@@ -171,22 +216,7 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
         );
     }
     let external_lane = if grouped { frame_cross + 2 } else { first_lane };
-    let mut next_internal = 0;
-    let mut next_external = 0;
-    let lanes = internal
-        .iter()
-        .map(|&internal| {
-            if internal {
-                let lane = first_lane + next_internal * 2;
-                next_internal += 1;
-                lane
-            } else {
-                let lane = external_lane + next_external * 2;
-                next_external += 1;
-                lane
-            }
-        })
-        .collect::<Vec<_>>();
+    place_lanes(external, external_lane);
     let across = lanes
         .iter()
         .max()
@@ -235,7 +265,7 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
         let start = starts[i];
         let end = start + sizes[i] - 1;
         let [top_left, top_right, bottom_left, bottom_right] = match graph.nodes[i].shape {
-            Shape::Stadium => ['╭', '╮', '╰', '╯'],
+            Shape::Stadium | Shape::Cylinder => ['╭', '╮', '╰', '╯'],
             Shape::Rectangle | Shape::Decision => ['┌', '┐', '└', '┘'],
         };
         canvas.set(inset, start, Cell::node(top_left));
@@ -250,6 +280,17 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
             canvas.set(inset, y, Cell::node('│'));
             canvas.set(inset + box_cross - 1, y, Cell::node('│'));
         }
+        if graph.nodes[i].shape == Shape::Cylinder {
+            let (x, y, width) = if horizontal {
+                (start, inset + 1, sizes[i])
+            } else {
+                (inset, start + 1, box_cross)
+            };
+            let rim = &mut canvas.cells[y][x..x + width];
+            rim.fill(Cell::node('─'));
+            rim[0] = Cell::node('├');
+            rim[width - 1] = Cell::node('┤');
+        }
         for (j, line) in lines.iter().enumerate() {
             let (x, y) = if horizontal {
                 (start + 2, inset + j + 1)
@@ -259,22 +300,6 @@ pub(super) fn render(graph: &Graph, max_width: usize) -> Result<Vec<Vec<Span>>, 
             put_text(&mut canvas.cells[y], x, line)?;
         }
     }
-    let endpoints = graph
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, edge)| {
-            let offset = |node: usize, port: usize| {
-                starts[node]
-                    + if horizontal {
-                        1 + port * stride
-                    } else {
-                        labels[node].len() + 1 + port
-                    }
-            };
-            (offset(edge.from, ports[i].0), offset(edge.to, ports[i].1))
-        })
-        .collect::<Vec<_>>();
     // Paint lanes first so every crossing is independent of iteration order.
     for (i, edge) in graph.edges.iter().enumerate() {
         let (source, target) = endpoints[i];

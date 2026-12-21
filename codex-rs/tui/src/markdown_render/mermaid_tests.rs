@@ -21,6 +21,9 @@ fn mermaid_fences_use_native_renderer_for_every_family() {
     for source in [
         "%% heading\nflowchart TD; A --> B",
         "graph LR; A --> B",
+        "flowchart TD; subgraph Edge; A-->B-->C-->D-->E-->F-->G-->H; end;\n\
+         subgraph Cloud; I-->J-->K-->L-->M-->N-->O-->P-->Q[(数据湖)]; end;\n\
+         H -->|上传| I\nstyle Q fill:#d5e8d4,stroke:#82b366,stroke-width:2px",
         "flowchart TB; subgraph Old[Old approach]; A --> B; end; subgraph New[New approach]; C --> D; end; B --> C",
         "flowchart; A -- send --> B & C; B <-.-> C",
         "sequenceDiagram; A->>B: request; B-->>A: response",
@@ -35,6 +38,19 @@ fn mermaid_fences_use_native_renderer_for_every_family() {
             codex_mermaid::render(source, /*max_width*/ 100).unwrap()
         );
     }
+}
+
+#[test]
+fn mermaid_auto_redraws_at_the_available_width() {
+    let source = (0..65)
+        .map(|i| format!("N{i}"))
+        .collect::<Vec<_>>()
+        .join("-->");
+    let markdown = format!("```mermaid\ngraph TD\n{source}\n```");
+    let wide = markdown_text(&markdown, 80);
+    assert_eq!(wide.matches('◄').count(), 64);
+    assert!(markdown_text(&markdown, 10).contains("doesn't"));
+    assert_eq!(markdown_text(&markdown, 80), wide);
 }
 
 #[test]
@@ -116,7 +132,7 @@ fn mermaid_fallback_notices_preserve_source() {
         ("unsupported", "```mermaid\npie\n\"Cats\": 2\n```", 80),
         (
             "unsupported shape after supported edges",
-            "```mermaid\nflowchart TD\nP --> Q\nA[(Database)]\n```",
+            "```mermaid\nflowchart TD\nP --> Q\nA[[Subroutine]]\n```",
             80,
         ),
         (

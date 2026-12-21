@@ -139,6 +139,41 @@ fn mermaid_holdback_tracks_nested_blocks_after_normalized_markdown() {
 }
 
 #[test]
+fn mermaid_scale_reflows_the_live_tail_after_an_earlier_diagram() {
+    use crate::markdown_render::preferences::set_mermaid_scale;
+    use codex_mermaid::FlowchartScale;
+
+    let mut controller =
+        StreamController::new(Some(80), &std::env::temp_dir(), HistoryRenderMode::Rich);
+    let prefix = "~~~mermaid\ngraph TD\nA-->B\n~~~\n\nAfter.\n\n";
+    let tail = "~~~mermaid\ngraph TD\nC-->D\n~~~\n";
+    controller.push(prefix);
+    controller.on_commit_tick_batch(usize::MAX);
+    controller.push(tail);
+    controller.on_commit_tick_batch(usize::MAX);
+    let diagram = controller.current_tail_lines();
+    assert!(
+        diagram
+            .iter()
+            .any(|line| line.line.to_string().contains('◄'))
+    );
+    set_mermaid_scale(FlowchartScale::Custom { nodes: 1, edges: 1 });
+    controller.set_render_mode(HistoryRenderMode::Rich);
+    let fallback = controller.current_tail_lines();
+    assert!(
+        fallback
+            .iter()
+            .any(|line| line.line.to_string().contains("C-->D"))
+    );
+    assert_eq!(controller.queued_lines(), 0);
+    set_mermaid_scale(FlowchartScale::Auto);
+    controller.set_render_mode(HistoryRenderMode::Rich);
+    assert_eq!(controller.current_tail_lines(), diagram);
+    assert_eq!(controller.queued_lines(), 0);
+    assert_eq!(controller.finalize().1, Some(format!("{prefix}{tail}")));
+}
+
+#[test]
 fn mermaid_controller_keeps_diagram_mutable_and_returns_original_source() {
     let mut controller =
         StreamController::new(Some(80), &std::env::temp_dir(), HistoryRenderMode::Rich);

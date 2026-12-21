@@ -620,6 +620,12 @@ impl App {
             AppEvent::RawOutputModeChanged { enabled } => {
                 self.apply_raw_output_mode(tui, enabled, /*notify*/ false);
             }
+            AppEvent::MermaidScaleChanged => {
+                for (_, view) in self.thread_views.iter_mut() {
+                    view.chat_widget.refresh_stream_rendering();
+                }
+                self.schedule_immediate_resize_reflow(tui);
+            }
             AppEvent::OpenResumePicker => {
                 self.pending_open_resume_picker = true;
             }
