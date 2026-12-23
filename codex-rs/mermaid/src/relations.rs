@@ -7,6 +7,7 @@ use super::MAX_EDGES;
 use super::RenderError;
 use super::parse::check_label;
 use super::parse::identifier;
+use super::parse::is_identifier_char;
 
 pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
     if matches!(header, "stateDiagram" | "stateDiagram-v2") {
@@ -102,7 +103,7 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
         let (source_tip, target_tip, source_card, target_card) = if er {
             let source_card = match left {
                 "||" => "1",
-                "|o" => "0..1",
+                "|o" | "o|" => "0..1",
                 "}|" => "1..many",
                 "}o" => "0..many",
                 _ => return Err(RenderError::Unsupported),
@@ -111,7 +112,7 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
             let right = rest.get(..2).ok_or(RenderError::Unsupported)?;
             let target_card = match right {
                 "||" => "1",
-                "o|" => "0..1",
+                "o|" | "|o" => "0..1",
                 "|{" => "1..many",
                 "o{" => "0..many",
                 _ => return Err(RenderError::Unsupported),
@@ -132,9 +133,7 @@ pub(super) fn parse(header: &str, body: &[&str]) -> Result<Graph, RenderError> {
             for (token, tip) in [("|>", '◁'), (">", '◄'), ("*", '◆'), ("o", '◇')] {
                 if let Some(after) = rest.strip_prefix(token) {
                     // A longer identifier wins over the single-letter aggregation token.
-                    if token == "o"
-                        && after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
-                    {
+                    if token == "o" && after.starts_with(is_identifier_char) {
                         continue;
                     }
                     target_tip = tip;

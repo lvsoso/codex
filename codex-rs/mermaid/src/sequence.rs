@@ -7,6 +7,7 @@ use super::output::Cell;
 use super::output::finish;
 use super::parse::check_label;
 use super::parse::identifier;
+use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug)]
@@ -32,6 +33,7 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
     let mut people: Vec<(String, String, bool)> = Vec::new();
     let mut events = Vec::new();
     let mut blocks = Vec::new();
+    let mut frame_margin = 0;
     for &line in body {
         let mut rest = line;
         if let Some(after) = line
@@ -81,6 +83,7 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
                 return Err(RenderError::Limit);
             }
             blocks.push((kind, false));
+            frame_margin = frame_margin.max(blocks.len() * 2);
             Event::Open(format!("{kind} {text}"))
         } else if let Some(after) = line
             .strip_prefix("Note over ")
@@ -103,7 +106,7 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
             Event::Note {
                 left: left.min(right),
                 right: left.max(right),
-                text: text.to_owned(),
+                text: format!("Note: {text}"),
             }
         } else {
             let from = participant(&mut people, identifier(&mut rest)?)?;
@@ -147,33 +150,87 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
     if !blocks.is_empty() || people.is_empty() {
         return Err(RenderError::Unsupported);
     }
-    let name_width = people
+    match draw(&people, &events, max_width, None) {
+        Err(RenderError::TooWide) => draw(&people, &events, max_width, Some(frame_margin)),
+        result => result,
+    }
+}
+
+/// Keep the usual spacing when it fits. On retry, reserve only the frames in this diagram.
+fn draw(
+    people: &[(String, String, bool)],
+    events: &[Event],
+    max_width: usize,
+    compact_margin: Option<usize>,
+) -> Result<Vec<Vec<Span>>, RenderError> {
+    let mut boxes = people
         .iter()
-        .map(|(_, label, _)| label.width())
-        .max()
-        .unwrap_or(0);
+        .map(|(_, name, _)| name.width() + 4)
+        .collect::<Vec<_>>();
     let text_width = events
         .iter()
         .map(|event| match event {
-            Event::Message { text, .. } | Event::Open(text) | Event::Branch(text) => text.width(),
-            Event::Note { text, .. } => text.width() + 6,
+            Event::Message { text, .. }
+            | Event::Note { text, .. }
+            | Event::Open(text)
+            | Event::Branch(text) => text.width(),
             Event::Close => 0,
         })
         .max()
         .unwrap_or(0);
-    let box_width = name_width + 4;
-    let stride = (box_width + 2).max(text_width + 4);
-    // Four frame levels consume eight columns on each side, separate from participant lifelines.
-    let centers = (0..people.len())
-        .map(|i| 10 + box_width / 2 + stride * i)
+    let mut left = compact_margin.unwrap_or(10);
+    let mut gap = 0;
+    if compact_margin.is_some() {
+        // Five cells between lifelines fit a self-arrow or one double-width character.
+        for size in &mut boxes {
+            *size = (*size - 2).max(5);
+        }
+    } else {
+        let box_width = boxes.iter().copied().max().unwrap_or(0);
+        boxes.fill(box_width);
+        gap = (box_width + 2).max(text_width + 4) - box_width;
+    }
+    let mut centers = boxes
+        .iter()
+        .map(|size| {
+            let center = left + size / 2;
+            left += size + gap;
+            center
+        })
         .collect::<Vec<_>>();
-    let last = centers[people.len() - 1];
-    let width = (last + box_width - box_width / 2 + 10).max(last + text_width + 14);
+    let mut occupied = left - gap;
+    let width = if let Some(margin) = compact_margin {
+        // Measure rightward extensions before distributing spare columns between headers.
+        for event in events {
+            match *event {
+                Event::Message { from, to, .. } if from == to => {
+                    occupied = occupied.max(centers[from] + 5);
+                }
+                Event::Note { left, ref text, .. } => {
+                    occupied = occupied.max(centers[left] + text.width() + 4);
+                }
+                _ => {}
+            }
+        }
+        let spare = max_width
+            .checked_sub(occupied + margin)
+            .ok_or(RenderError::TooWide)?;
+        let padding = usize::from(spare >= 2 * boxes.len());
+        let extra = (spare - 2 * padding) / (centers.len() - 1).max(1);
+        for (i, center) in centers.iter_mut().enumerate() {
+            *center += padding + i * extra;
+            boxes[i] += 2 * padding;
+        }
+        max_width
+    } else {
+        (occupied + 10).max(centers[people.len() - 1] + text_width + 14)
+    };
     if width * (3 + 4 * events.len()) > super::MAX_CELLS {
         return Err(RenderError::Limit);
     }
     let mut rows = vec![vec![Cell::edge(' '); width]; 3];
     for (i, (_, name, _)) in people.iter().enumerate() {
+        let box_width = boxes[i];
         let left = centers[i] - box_width / 2;
         let right = left + box_width - 1;
         rows[0][left] = Cell::node('┌');
@@ -184,16 +241,29 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
         rows[2][left + 1..right].fill(Cell::node('─'));
         rows[1][left] = Cell::node('│');
         rows[1][right] = Cell::node('│');
-        put_text(&mut rows[1], left + 2, name)?;
+        let inset = if compact_margin.is_some() {
+            (box_width - name.width()) / 2
+        } else {
+            2
+        };
+        put_text(&mut rows[1], left + inset, name)?;
     }
     let mut depth = 0;
     for event in events {
-        let count = if matches!(event, Event::Message { from, to, .. } if from == to) {
-            4
+        let mut lines = Vec::new();
+        let count = if let Event::Message { from, to, text, .. } = event {
+            let first = *from.min(to);
+            let end = centers.get(first + 1).copied().unwrap_or(width - depth * 2);
+            let space = end - centers[first];
+            lines = wrap_message(text, space.saturating_sub(3))?;
+            lines.len() + 2 + usize::from(from == to)
         } else {
             3
         };
         let top = rows.len();
+        if (top + count) * width > super::MAX_CELLS {
+            return Err(RenderError::Limit);
+        }
         rows.extend((0..count).map(|_| {
             let mut row = vec![Cell::edge(' '); width];
             for x in &centers {
@@ -205,13 +275,13 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
             }
             row
         }));
-        match event {
+        match *event {
             Event::Message {
                 from,
                 to,
-                text,
                 dashed,
                 arrow,
+                ..
             } => {
                 let (a, b) = (centers[from], centers[to]);
                 let arrow = if a >= b && arrow == '▶' {
@@ -220,7 +290,10 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
                     arrow
                 };
                 let stroke = if dashed { '┄' } else { '─' };
-                put_text(&mut rows[top], a.min(b) + 2, &text)?;
+                for (i, line) in lines.iter().enumerate() {
+                    put_text(&mut rows[top + i], a.min(b) + 2, line)?;
+                }
+                let top = top + lines.len() - 1;
                 if a == b {
                     rows[top + 1][a..a + 4].fill(Cell::edge(stroke));
                     rows[top + 1][a] = Cell::edge('├');
@@ -239,8 +312,11 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
                     rows[top + 1][b] = Cell::edge(arrow);
                 }
             }
-            Event::Note { left, right, text } => {
-                let label = format!("Note: {text}");
+            Event::Note {
+                left,
+                right,
+                text: ref label,
+            } => {
                 let start = centers[left];
                 let end = centers[right].max(start + label.width() + 3);
                 rows[top][start..=end].fill(Cell::node('─'));
@@ -252,19 +328,22 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
                 rows[top + 1][start..=end].fill(Cell::node(' '));
                 rows[top + 1][start] = Cell::node('│');
                 rows[top + 1][end] = Cell::node('│');
-                put_text(&mut rows[top + 1], start + 2, &label)?;
+                put_text(&mut rows[top + 1], start + 2, label)?;
             }
-            Event::Open(label) | Event::Branch(label) => {
+            Event::Open(ref label) | Event::Branch(ref label) => {
                 let opening = !label.starts_with("else ");
                 if opening {
                     depth += 1;
                 }
                 let left = (depth - 1) * 2;
                 let right = width - 1 - left;
+                if left + 2 + label.width() > right {
+                    return Err(RenderError::TooWide);
+                }
                 rows[top][left..=right].fill(Cell::node('─'));
                 rows[top][left] = Cell::node(if opening { '┌' } else { '├' });
                 rows[top][right] = Cell::node(if opening { '┐' } else { '┤' });
-                put_text(&mut rows[top], left + 2, &label)?;
+                put_text(&mut rows[top], left + 2, label)?;
                 for row in &mut rows[top + 1..top + 3] {
                     row[left] = Cell::node('│');
                     row[right] = Cell::node('│');
@@ -292,6 +371,32 @@ pub(super) fn render(body: &[&str], max_width: usize) -> Result<Vec<Vec<Span>>, 
         return Err(RenderError::TooWide);
     }
     Ok(finish(rows))
+}
+
+/// Prefer word and path boundaries, then split long runs by display width.
+fn wrap_message(mut text: &str, columns: usize) -> Result<Vec<&str>, RenderError> {
+    let mut lines = Vec::new();
+    while !text.is_empty() {
+        let mut used = 0;
+        let mut end = text.len();
+        let mut boundary = 0;
+        for (i, ch) in text.char_indices() {
+            used += UnicodeWidthChar::width(ch).ok_or(RenderError::Unsupported)?;
+            if used > columns {
+                end = if boundary == 0 { i } else { boundary };
+                break;
+            }
+            if ch.is_whitespace() || i > boundary && matches!(ch, '/' | '-' | '，' | '、') {
+                boundary = i + ch.len_utf8();
+            }
+        }
+        if end == 0 {
+            return Err(RenderError::TooWide);
+        }
+        lines.push(&text[..end]);
+        text = &text[end..];
+    }
+    Ok(lines)
 }
 
 fn participant(people: &mut Vec<(String, String, bool)>, id: &str) -> Result<usize, RenderError> {

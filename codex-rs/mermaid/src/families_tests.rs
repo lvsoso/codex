@@ -103,10 +103,21 @@ fn complex_families() {
         ("er", ER),
     ] {
         let output = render(source, /*max_width*/ 180).unwrap();
-        let width = output.lines().map(UnicodeWidthStr::width).max().unwrap();
-        assert_eq!(render(source, width), Ok(output.clone()));
-        assert_eq!(render(source, width - 1), Err(RenderError::TooWide));
+        check_layout_width(source, &output);
         insta::assert_snapshot!(name, output);
+    }
+}
+
+/// Full layouts are stable at their exact width. Only sequences reflow in the default library mode.
+fn check_layout_width(source: &str, output: &str) {
+    let width = output.lines().map(UnicodeWidthStr::width).max().unwrap();
+    assert_eq!(render(source, width).as_deref(), Ok(output));
+    if source.starts_with("sequenceDiagram") {
+        let compact = render(source, width - 1).unwrap();
+        assert!(compact.lines().all(|line| line.width() < width));
+        assert_eq!(render(source, 1), Err(RenderError::TooWide));
+    } else {
+        assert_eq!(render(source, width - 1), Err(RenderError::TooWide));
     }
 }
 
@@ -249,6 +260,7 @@ fn graph_relationship_endpoints() {
     );
     for (line, target, target_tip, target_label, dashed) in [
         ("A --orange", "orange", '─', "", false),
+        ("A --o订单", "o订单", '─', "", false),
         ("A ..o_range", "o_range", '─', "", true),
         ("A --o B", "B", '◇', "", false),
         (r#"A ..o"many" B"#, "B", '◇', "(many)", true),
@@ -275,12 +287,14 @@ fn er_cardinalities() {
     for (left, source_card) in [
         ("||", "1"),
         ("|o", "0..1"),
+        ("o|", "0..1"),
         ("}|", "1..many"),
         ("}o", "0..many"),
     ] {
         for (right, target_card) in [
             ("||", "1"),
             ("o|", "0..1"),
+            ("|o", "0..1"),
             ("|{", "1..many"),
             ("o{", "0..many"),
         ] {
@@ -295,6 +309,120 @@ fn er_cardinalities() {
                 .collect::<Vec<_>>();
             assert!(ports[0].contains(&format!("({source_card}) owns")));
             assert!(ports[1].contains(&format!("({target_card})")));
+        }
+    }
+}
+
+/// Direct references and later declarations must resolve to the same Unicode identifier.
+#[test]
+fn unicode_identifiers_keep_states_and_entity_attributes() {
+    let state = render(
+        "stateDiagram-v2; [*] --> 待提交; 待提交 --> 已提交: 保存; 已提交 --> [*]",
+        80,
+    )
+    .unwrap();
+    for label in ["待提交", "已提交", "保存", "● initial", "◎ final"] {
+        assert_eq!(state.matches(label).count(), 1, "{state}");
+    }
+    let er = render(
+        r#"erDiagram
+        检测参数 o|--o{ 指标变量 : 被引用
+        指标变量 }o..o| 检测参数 : 引用
+        指标变量 {
+            UUID parameter_id FK "引用的检测参数ID"
+        }"#,
+        118,
+    )
+    .unwrap();
+    for label in [
+        "(0..1) 被引用",
+        "(0..many) 引用",
+        "UUID parameter_id FK — 引用的检测参数ID",
+    ] {
+        assert!(er.contains(label), "{er}");
+    }
+    assert_eq!(er.matches("指标变量").count(), 1);
+    assert!(er.contains('┆'));
+    assert!(render(&format!("erDiagram; {}", "界".repeat(20)), 80).is_ok());
+    assert_eq!(
+        render(&format!("erDiagram; {}", "界".repeat(21)), 80),
+        Err(RenderError::Limit)
+    );
+}
+
+/// Long messages must not obscure lifelines, split wide characters or consume frame borders.
+#[test]
+fn narrow_sequence_wraps_messages_and_preserves_participants() {
+    let source = "sequenceDiagram
+        actor U as 指标创建人
+        participant F as 前端
+        participant I as 指标管理
+        participant A as 指标审批
+        participant D as PostgreSQL
+        actor R as 审批人
+        U->>F: 提交审批
+        F->>I: POST /orders/{id}/submit
+        alt 审批通过
+            A->>D: 同一事务更新审批结果和指标状态
+            D-->>U: 返回
+        else 审批驳回
+            R->>R: 修改驳回原因
+        end";
+    let output = render(source, 118).unwrap();
+    assert!(output.lines().all(|line| line.width() <= 118));
+    let header = output.lines().nth(1).unwrap();
+    for name in [
+        "指标创建人 (actor)",
+        "前端",
+        "指标管理",
+        "指标审批",
+        "PostgreSQL",
+        "审批人 (actor)",
+    ] {
+        assert!(header.contains(name), "{header}");
+    }
+    let labels = |width| {
+        crate::render_spans(source, width)
+            .unwrap()
+            .into_iter()
+            .flatten()
+            .filter(|span| span.role == crate::Role::Text)
+            .map(|span| span.text)
+            .collect::<String>()
+    };
+    assert_eq!(labels(118), labels(300));
+    // A typical 80-column terminal reserves two columns for chat indentation.
+    assert_eq!(labels(78), labels(300));
+    assert!(
+        render(source, 78)
+            .unwrap()
+            .lines()
+            .all(|line| line.width() <= 78)
+    );
+    assert!(output.contains("/orders/"));
+    assert!(output.contains("{id}/submit"));
+    assert!(output.contains("alt 审批通过"));
+    assert!(output.contains("else 审批驳回"));
+    assert_eq!(output.matches('▶').count(), 3);
+    assert_eq!(output.matches('◀').count(), 2);
+    assert_eq!(render(source, 77), Err(RenderError::TooWide));
+}
+
+/// Distributing spare columns must not push a self-message or note beyond the right edge.
+#[test]
+fn widening_a_sequence_keeps_the_right_margin() {
+    for (event, minimum, label) in [
+        ("alt ok; D->>D: 自己; end", 26, "◀"),
+        ("Note over C: hello", 27, "Note: hello"),
+    ] {
+        let source = format!(
+            "sequenceDiagram; participant A; participant B; participant C; participant D; {event}"
+        );
+        assert_eq!(render(&source, minimum - 1), Err(RenderError::TooWide));
+        for width in minimum..=80 {
+            let output = render(&source, width).unwrap();
+            assert!(output.lines().all(|line| line.width() <= width));
+            assert!(output.contains(label));
         }
     }
 }
@@ -318,6 +446,9 @@ fn rejects_incomplete_and_unsupported_families() {
         "stateDiagram; ACCDESCR: Order lifecycle; [*] --> Ready",
         "stateDiagram-v2; A:::highlight; A --> B",
         "stateDiagram-v2; A --> B:::highlight",
+        "stateDiagram-v2; 待审\u{200b}批 --> 驳回",
+        "erDiagram; 1订单 ||--o{ 明细 : 包含",
+        "erDiagram; لا",
         "classDiagram; accTitle: Account model; class Account",
         "classDiagram; class A {; +foo()",
         "classDiagram; class A; A --? B",
@@ -408,9 +539,7 @@ fn truncated_sources_and_terminal_widths() {
         "erDiagram; A {; string value \"a;b\"; }",
     ] {
         let output = render(source, /*max_width*/ 100).unwrap();
-        let width = output.lines().map(UnicodeWidthStr::width).max().unwrap();
-        assert_eq!(render(source, width), Ok(output));
-        assert_eq!(render(source, width - 1), Err(RenderError::TooWide));
+        check_layout_width(source, &output);
     }
 }
 
@@ -474,4 +603,18 @@ fn canvas_limit_applies_even_with_unlimited_caller_width() {
             Err(RenderError::Limit)
         );
     }
+}
+
+/// The extra rows created by wrapping count toward the same canvas budget.
+#[test]
+fn wrapped_messages_respect_the_canvas_limit() {
+    let name = "界".repeat(20);
+    let source = format!(
+        "sequenceDiagram; participant A; participant B; participant C as {name}; participant D as {name}; {}",
+        format!("A->>B: {name};").repeat(64)
+    );
+    assert_eq!(render(&source, 94), Err(RenderError::Limit));
+    let output = render(&source, 118).unwrap();
+    assert_eq!(output.matches('▶').count(), 64);
+    assert!(output.lines().count() * 118 <= crate::MAX_CELLS);
 }

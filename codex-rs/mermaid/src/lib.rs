@@ -119,18 +119,20 @@ pub fn render_spans_with_scale(
             )
         }
         _ => {
-            let graph = parse::parse(scale, header, body)?;
-            let compact = graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES;
-            match draw::render(&graph, max_width, compact) {
-                // Horizontal routes share rows, so compacting them cannot save columns.
-                Err(RenderError::TooWide)
-                    if scale == FlowchartScale::Auto
-                        && !compact
-                        && matches!(graph.direction, Direction::Down | Direction::Up) =>
-                {
-                    draw::render(&graph, max_width, /*compact*/ true)
+            let mut graph = parse::parse(scale, header, body)?;
+            let mut compact = graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES;
+            loop {
+                let result = draw::render(&graph, max_width, compact);
+                if scale != FlowchartScale::Auto || !matches!(result, Err(RenderError::TooWide)) {
+                    break result;
                 }
-                result => result,
+                // Sharing lanes saves columns only after rotating the chart vertically.
+                match graph.direction {
+                    Direction::Right => graph.direction = Direction::Down,
+                    Direction::Left => graph.direction = Direction::Up,
+                    _ if !compact => compact = true,
+                    _ => break result,
+                }
             }
         }
     }

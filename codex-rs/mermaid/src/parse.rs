@@ -181,10 +181,11 @@ pub(super) fn parse(
                 } else {
                     return Err(RenderError::Unsupported);
                 };
-                // Spaced labels keep endpoint markers out of the text. Stop at the first
-                // closing stem instead of swallowing an unsupported edge and its target.
+                // A compact dashed label must not swallow an operator or endpoint marker.
                 let (text, remaining) = after.split_once(stem).ok_or(RenderError::Unsupported)?;
-                if !text.starts_with(char::is_whitespace) || !text.ends_with(char::is_whitespace) {
+                let spaced =
+                    text.starts_with(char::is_whitespace) && text.ends_with(char::is_whitespace);
+                if !(spaced || dashed && text.chars().all(is_identifier_char)) {
                     return Err(RenderError::Unsupported);
                 }
                 rest = remaining
@@ -377,16 +378,22 @@ fn check_label_content(label: &str) -> Result<(), RenderError> {
     Ok(())
 }
 
+/// Recognize the characters allowed after the first letter of an identifier.
+pub(super) fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Consume a whole identifier, which may also serve as the default visible label.
 pub(super) fn identifier<'a>(rest: &mut &'a str) -> Result<&'a str, RenderError> {
     *rest = rest.trim_start();
     let len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    let id = &rest[..len];
-    if id.is_empty() || !id.as_bytes()[0].is_ascii_alphabetic() || id.len() > MAX_LABEL {
+        .find(|ch| !is_identifier_char(ch))
+        .unwrap_or(rest.len());
+    let (id, tail) = rest.split_at(len);
+    if !id.starts_with(char::is_alphabetic) {
         return Err(RenderError::Unsupported);
     }
-    *rest = &rest[len..];
+    check_label(id)?;
+    *rest = tail;
     Ok(id)
 }

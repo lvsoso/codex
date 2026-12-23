@@ -130,6 +130,7 @@ A[Review & confirm;]"#;
         ("-- Yes -->", "-->|Yes|"),
         ("-- \"Yes & continue\" -->", "-->|\"Yes & continue\"|"),
         ("-. retry .->", "-.->|retry|"),
+        ("-.引用.->", "-.->|引用|"),
     ] {
         assert_eq!(
             parse(Medium, "flowchart", &[&format!("A {infix} B --> C")]).unwrap(),
@@ -432,6 +433,7 @@ fn rejects_partial_or_unsupported_input() {
         "flowchart TD; A -- hello o--> B",
         "flowchart TD; A --oB --> C",
         "flowchart TD; A -. hello -.-> B",
+        "flowchart TD; A -.引用 --> B .-> C",
         "flowchart TD; A---oB",
         "flowchart TD; A-.-xB",
         "flowchart TD; A[one]; A[two]",
@@ -506,6 +508,25 @@ fn auto_uses_the_available_width_before_falling_back_to_source() {
         7
     );
     assert_eq!(show(11), Err(RenderError::TooWide));
+}
+
+/// A rotated chart keeps node order, groups and dashed arrows, including reversed layouts.
+#[test]
+fn auto_rotates_only_overflowing_horizontal_flowcharts() {
+    use super::FlowchartScale::Auto;
+    use super::render_spans_with_scale;
+
+    for (horizontal, vertical) in [("LR", "TD"), ("RL", "BT")] {
+        let source = format!(
+            "flowchart {horizontal}; subgraph G[Group]; A[First] --> B[Second]; end; B -. 引用 .-> C[Third]; C --> D[Fourth]"
+        );
+        let rotated = source.replace(horizontal, vertical);
+        let show = |source, width| render_spans_with_scale(source, width, Auto);
+        assert_eq!(show(&source, 100), super::render_spans(&source, 100));
+        assert_eq!(super::render_spans(&source, 40), Err(RenderError::TooWide));
+        assert_eq!(show(&source, 40).unwrap(), show(&rotated, 40).unwrap());
+        assert_eq!(show(&source, 8), Err(RenderError::TooWide));
+    }
 }
 
 #[test]
